@@ -4,7 +4,6 @@ import contextlib
 import fcntl
 import json
 import os
-import time
 
 from . import owner as owners
 from .errors import LeaseError, NoFreeSlot
@@ -27,6 +26,14 @@ class Store:
             yield state
             if json.dumps(state, sort_keys=True) != before:
                 self._write(state)
+
+    @contextlib.contextmanager
+    def slot_lock(self, slot):
+        """1台の起動と停止が重ならないようにする。transaction の外側で取る。"""
+        self.home.mkdir(parents=True, exist_ok=True)
+        with open(self.home / f"slot-{slot}.lock", "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            yield
 
     def _read(self):
         try:
@@ -57,24 +64,22 @@ def slot_of(state, owner):
     return None
 
 
-def acquire(store, slots, owner, now=time.time):
+def reserve(state, slots, owner, now, unavailable=lambda slot: False):
     """1台確保して番号を返す。すでに確保していれば同じ番号を返す。"""
-    with store.transaction() as state:
-        held = slot_of(state, owner)
-        if held is not None:
-            return held
-        for slot in range(1, slots + 1):
-            if str(slot) not in state["leases"]:
-                state["leases"][str(slot)] = {"owner": owner, "acquired_at": now()}
-                return slot
+    held = slot_of(state, owner)
+    if held is not None:
+        return held
+    for slot in range(1, slots + 1):
+        if str(slot) not in state["leases"] and not unavailable(slot):
+            state["leases"][str(slot)] = {"owner": owner, "acquired_at": now}
+            return slot
     raise NoFreeSlot("空いている台がありません")
 
 
-def release(store, owner):
-    """自分の台を返却して番号を返す。"""
-    with store.transaction() as state:
-        slot = slot_of(state, owner)
-        if slot is None:
-            raise LeaseError("このセッションが確保している台はありません")
-        del state["leases"][str(slot)]
-        return slot
+def held_slot(state, owner):
+    slot = slot_of(state, owner)
+    if slot is None:
+        raise LeaseError(
+            "このセッションが確保している台はありません。emu-lease acquire で確保してください"
+        )
+    return slot
