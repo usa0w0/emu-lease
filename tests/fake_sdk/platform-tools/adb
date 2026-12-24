@@ -18,6 +18,10 @@ if args == ["emu", "kill"]:
 elif args == ["shell", "getprop", "sys.boot_completed"]:
     connection.sendall(b"boot")
     print(connection.recv(1).decode())
+elif args == ["shell", "dumpsys", "power"]:
+    print(" mLastUserActivityTime(excludingAttention)=17295")
+    print("  lastUserActivityTime=15140 (2540 ms ago)")
+    print("  lastUserActivityTimeNoChangeLights=17295 (385 ms ago)")
 elif args == ["get-serialno"]:
     print(serial)
 else:

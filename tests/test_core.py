@@ -6,8 +6,9 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
-from emu_lease import cli, config, owner, store
+from emu_lease import cli, config, owner, reclaim, store
 from emu_lease.errors import LeaseError
 
 BIN = Path(__file__).resolve().parent.parent / "bin" / "emu-lease"
@@ -130,6 +131,53 @@ class OwnerTest(unittest.TestCase):
         self.assertFalse(owner.is_alive(who(child.pid)))
 
 
+class ReclaimTest(unittest.TestCase):
+    NOW = 100000
+
+    def reason(self, who_, idle, used_minutes_ago, emulator=True, **lease):
+        lease.update(owner=who_, acquired_at=0, emulator={"up": emulator})
+        lease["last_used_at"] = self.NOW - used_minutes_ago * 60
+        return reclaim.reason(
+            lease,
+            self.NOW,
+            config.DEFAULTS,
+            lambda process: process["up"],
+            lambda: None if idle is None else idle * 60,
+        )
+
+    def setUp(self):
+        patch = mock.patch.object(owner, "start_time", lambda pid: {1: "a"}.get(pid, ""))
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.session = who(1, started="a")
+
+    def test_ended_session(self):
+        self.assertIn("終了", self.reason(who(2), 0, 0))
+
+    def test_session_needs_both_kinds_of_idleness(self):
+        self.assertIn("30 分", self.reason(self.session, 31, 31))
+        self.assertIsNone(self.reason(self.session, 29, 31))
+        self.assertIsNone(self.reason(self.session, 31, 29))
+
+    def test_session_with_a_running_command_is_in_use(self):
+        self.assertIsNone(self.reason(self.session, 99, 99, runs=[{"up": True}]))
+        self.assertIsNotNone(self.reason(self.session, 99, 99, runs=[{"up": False}]))
+
+    def test_unknown_idle_time_is_in_use(self):
+        self.assertIsNone(self.reason(self.session, None, 99))
+        self.assertIsNone(self.reason(owner.USER, None, 99))
+
+    def test_stopped_emulator(self):
+        self.assertIsNone(self.reason(self.session, None, 29, emulator=False))
+        self.assertIsNotNone(self.reason(self.session, None, 31, emulator=False))
+        self.assertIn("閉じて", self.reason(owner.USER, None, 0, emulator=False))
+
+    def test_user(self):
+        self.assertIsNone(self.reason(owner.USER, 59, 99))
+        self.assertIsNone(self.reason(owner.USER, 99, 59))
+        self.assertIn("60 分", self.reason(owner.USER, 61, 61))
+
+
 class ConfigTest(TempHome):
     def write(self, value):
         self.home.mkdir(exist_ok=True)
@@ -141,7 +189,7 @@ class ConfigTest(TempHome):
         self.assertEqual(config.load(self.home)["slots"], 3)
 
     def test_invalid_values(self):
-        for value in ({"slots": 0}, {"slots": "2"}, {"slots": True}, {"slot": 2}, [], {"avd": 1}, {"boot_timeout": 0}):
+        for value in ({"slots": 0}, {"slots": "2"}, {"slots": True}, {"slot": 2}, [], {"avd": 1}, {"boot_timeout": 0}, {"user_idle_minutes": "1"}, {"user_audio": 1}):
             self.write(value)
             with self.assertRaises(LeaseError):
                 config.load(self.home)

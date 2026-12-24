@@ -1,6 +1,7 @@
 """エミュレータの起動、停止、状態の確認。"""
 
 import os
+import re
 import shutil
 import signal
 import socket
@@ -90,8 +91,13 @@ class Emulator:
         """起動だけして、プロセスの情報を返す。起動の完了は wait_boot で待つ。"""
         command = [self.path, "-avd", avd, "-port", str(configs.port(slot))]
         command += ["-read-only", "-no-snapshot", "-no-boot-anim"]
+        # 前回落ちていると、報告を送るか尋ねる窓が出て起動が止まるため、尋ねず送らない
+        command += ["-crash-report-mode", "never"]
         if not window:
-            command += ["-no-window", "-no-audio"]
+            command.append("-no-window")
+        # マイクの使用が許可されていないと、音声の初期化で固まって落ちる
+        if not (window and self.config["user_audio"]):
+            command.append("-no-audio")
         env = dict(os.environ, ANDROID_HOME=str(self.sdk), ANDROID_SDK_ROOT=str(self.sdk))
         with open(self.log_path(slot), "wb") as log:
             # セッションのシェルが終わっても、エミュレータは動かし続ける
@@ -123,6 +129,12 @@ class Emulator:
             time.sleep(0.5)
         raise LeaseError(f"エミュレータの起動が時間内に終わりませんでした。{self._log_tail(slot)}")
 
+    def idle_seconds(self, slot):
+        """最後の画面操作からの秒数。分からなければ None。"""
+        output = self.adb(slot, "shell", "dumpsys", "power") or ""
+        found = re.findall(r"\blastUserActivityTime=\d+ \((\d+) ms ago\)", output)
+        return min(map(int, found)) / 1000 if found else None
+
     def _log_tail(self, slot):
         lines = self.log_path(slot).read_text("utf-8", "replace").splitlines()[-5:]
         return "\n".join([f"ログ: {self.log_path(slot)}", *lines])
@@ -153,7 +165,9 @@ def kill_group(pid, sig):
     # launch でセッションを分けているので、PID がプロセスグループの番号になる
     try:
         os.killpg(pid, sig)
-    except ProcessLookupError:
+    except (ProcessLookupError, PermissionError):
+        # macOS は、終了した直後のプロセスに対して PermissionError を返す。
+        # 止まったかどうかは、呼び出し側が running() で確かめる
         pass
 
 
