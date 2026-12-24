@@ -17,10 +17,15 @@ def who(pid, started="Fri Dec 25 00:00:00 2026", name="repo"):
     return {"agent": "claude", "pid": pid, "started": started, "name": name}
 
 
+def reserve(records, slots, owner, **kwargs):
+    with records.transaction() as state:
+        return store.reserve(state, slots, owner, 0, **kwargs)
+
+
 def compete(home, pid, barrier, results):
     barrier.wait()
     try:
-        results.put(store.acquire(store.Store(Path(home)), 3, who(pid)))
+        results.put(reserve(store.Store(Path(home)), 3, who(pid)))
     except NoFreeSlot:
         results.put(None)
 
@@ -35,27 +40,23 @@ class TempHome(unittest.TestCase):
 
 class LeaseTest(TempHome):
     def test_each_owner_gets_a_different_slot(self):
-        self.assertEqual(store.acquire(self.store, 2, who(10)), 1)
-        self.assertEqual(store.acquire(self.store, 2, who(11)), 2)
+        self.assertEqual(reserve(self.store, 2, who(10)), 1)
+        self.assertEqual(reserve(self.store, 2, who(11)), 2)
         with self.assertRaises(NoFreeSlot):
-            store.acquire(self.store, 2, who(12))
+            reserve(self.store, 2, who(12))
 
     def test_acquire_again_returns_the_same_slot(self):
-        store.acquire(self.store, 2, who(10))
-        self.assertEqual(store.acquire(self.store, 2, who(10)), 1)
-        self.assertEqual(store.acquire(self.store, 2, who(11)), 2)
+        reserve(self.store, 2, who(10))
+        self.assertEqual(reserve(self.store, 2, who(10)), 1)
+        self.assertEqual(reserve(self.store, 2, who(11)), 2)
 
     def test_reused_pid_is_a_different_owner(self):
-        store.acquire(self.store, 2, who(10))
-        self.assertEqual(store.acquire(self.store, 2, who(10, started="later")), 2)
+        reserve(self.store, 2, who(10))
+        self.assertEqual(reserve(self.store, 2, who(10, started="later")), 2)
 
-    def test_release_frees_only_own_slot(self):
-        store.acquire(self.store, 2, who(10))
-        store.acquire(self.store, 2, who(11))
-        self.assertEqual(store.release(self.store, who(10)), 1)
-        with self.assertRaises(LeaseError):
-            store.release(self.store, who(10))
-        self.assertEqual(store.acquire(self.store, 2, who(12)), 1)
+    def test_unavailable_slot_is_skipped(self):
+        got = reserve(self.store, 2, who(10), unavailable=lambda slot: slot == 1)
+        self.assertEqual(got, 2)
 
     def test_simultaneous_acquires_never_share_a_slot(self):
         context = multiprocessing.get_context("spawn")
@@ -77,7 +78,7 @@ class LeaseTest(TempHome):
         for text in ("{", "[]", "{}", '{"leases": []}'):
             self.store.path.write_text(text)
             with self.assertRaises(LeaseError):
-                store.acquire(self.store, 2, who(10))
+                reserve(self.store, 2, who(10))
             self.assertEqual(self.store.path.read_text(), text)
 
     def test_failed_transaction_does_not_save(self):
@@ -144,7 +145,7 @@ class ConfigTest(TempHome):
         self.assertEqual(config.load(self.home)["slots"], 3)
 
     def test_invalid_values(self):
-        for value in ({"slots": 0}, {"slots": "2"}, {"slots": True}, {"slot": 2}, []):
+        for value in ({"slots": 0}, {"slots": "2"}, {"slots": True}, {"slot": 2}, [], {"avd": 1}, {"boot_timeout": 0}):
             self.write(value)
             with self.assertRaises(LeaseError):
                 config.load(self.home)
@@ -155,18 +156,33 @@ class ConfigTest(TempHome):
 
 
 class StatusTest(TempHome):
-    def test_shows_free_used_and_ended(self):
+    def test_shows_each_kind_of_slot(self):
+        def lease(pid, name, **extra):
+            return {"owner": who(pid, name=name), "acquired_at": 0, **extra}
+
         state = {
             "leases": {
-                "1": {"owner": who(10, name="app"), "acquired_at": 0},
-                "3": {"owner": who(11, name="old"), "acquired_at": 0},
+                "1": lease(10, "app", emulator={"pid": 1}, last_used_at=3600),
+                "4": lease(11, "old", emulator={"pid": 2}),
+                "5": lease(10, "new"),
             }
         }
-        lines = cli.status_text(state, 2, 3900, lambda o: o["pid"] == 10).splitlines()
-        self.assertEqual(len(lines), 4)
-        self.assertRegex(lines[1], r"^1 +emulator-5554 +使用中 +app \(claude, PID 10\) +1時間5分$")
+        lines = cli.status_text(
+            state,
+            3,
+            3900,
+            is_alive=lambda o: o["pid"] == 10,
+            is_running=lambda p: p["pid"] == 1,
+            in_use=lambda port: port == config.port(3),
+        ).splitlines()
+        self.assertEqual(len(lines), 6)
+        self.assertRegex(
+            lines[1], r"^1 +emulator-5554 +使用中 +app \(claude, PID 10\) +1時間5分 +5分前$"
+        )
         self.assertRegex(lines[2], r"^2 +emulator-5556 +空き")
-        self.assertRegex(lines[3], r"^3 .*old .*終了済み")
+        self.assertRegex(lines[3], r"^3 +emulator-5558 +管理外")
+        self.assertRegex(lines[4], r"^4 .*使用中（停止） +old .*終了済み")
+        self.assertRegex(lines[5], r"^5 .*準備中 +new")
 
     def test_command_runs_through_a_link(self):
         self.home.mkdir()
@@ -178,7 +194,7 @@ class StatusTest(TempHome):
             env=dict(os.environ, EMU_LEASE_HOME=str(self.home), PYTHONIOENCODING="utf-8"),
         )
         self.assertEqual(result.returncode, 0)
-        self.assertEqual(result.stdout.decode("utf-8").count("空き"), 2)
+        self.assertEqual(result.stdout.decode("utf-8").count("emulator-"), 2)
 
 
 if __name__ == "__main__":

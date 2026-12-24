@@ -1,0 +1,24 @@
+#!/usr/bin/env python3
+"""テスト用の偽の adb。"""
+import os
+import socket
+import sys
+
+args = sys.argv[1:]
+if args[:1] == ["-s"]:
+    serial, args = args[1], args[2:]
+else:
+    serial = os.environ["ANDROID_SERIAL"]
+try:
+    connection = socket.create_connection(("127.0.0.1", int(serial.split("-")[1])), 2)
+except OSError:
+    sys.exit("device not found")
+if args == ["emu", "kill"]:
+    connection.sendall(b"kill")
+elif args == ["shell", "getprop", "sys.boot_completed"]:
+    connection.sendall(b"boot")
+    print(connection.recv(1).decode())
+elif args == ["get-serialno"]:
+    print(serial)
+else:
+    sys.exit("unknown command: " + " ".join(args))
