@@ -6,7 +6,7 @@ import json
 import os
 
 from . import owner as owners
-from .errors import LeaseError, NoFreeSlot
+from .errors import LeaseError
 
 
 class Store:
@@ -39,10 +39,11 @@ class Store:
         try:
             text = self.path.read_text(encoding="utf-8")
         except FileNotFoundError:
-            return {"leases": {}}
+            return {"leases": {}, "queue": []}
         try:
             state = json.loads(text)
             state["leases"].items()
+            state.setdefault("queue", []).copy()
             return state
         except (ValueError, KeyError, TypeError, AttributeError):
             # 空とみなすと、使用中の台を二重に貸してしまう
@@ -65,7 +66,7 @@ def slot_of(state, owner):
 
 
 def reserve(state, slots, owner, now, unavailable=lambda slot: False):
-    """1台確保して番号を返す。すでに確保していれば同じ番号を返す。"""
+    """1台確保して番号を返す。すでに確保していれば同じ番号、空きがなければ None。"""
     held = slot_of(state, owner)
     if held is not None:
         return held
@@ -73,7 +74,7 @@ def reserve(state, slots, owner, now, unavailable=lambda slot: False):
         if str(slot) not in state["leases"] and not unavailable(slot):
             state["leases"][str(slot)] = {"owner": owner, "acquired_at": now}
             return slot
-    raise NoFreeSlot("空いている台がありません")
+    return None
 
 
 def held_slot(state, owner):
