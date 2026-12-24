@@ -7,9 +7,16 @@ import time
 
 from . import config as configs
 from . import owner as owners
+from . import queue as queues
 from . import store as stores
 from .emulator import Emulator, port_in_use, running
-from .errors import LeaseError
+from .errors import LeaseError, NoFreeSlot
+
+POLL_SECONDS = 1
+
+
+def _this_process():
+    return {"pid": os.getpid(), "started": owners.start_time(os.getpid())}
 
 
 class Service:
@@ -18,22 +25,55 @@ class Service:
         self.store = stores.Store(home)
         self.emulator = Emulator(config, home)
 
-    def acquire(self, owner):
+    def acquire(self, owner, timeout=None, notify=lambda message: None):
         avd = self.emulator.avd()
-        with self.store.transaction() as state:
-            slot = stores.reserve(
-                state,
-                self.config["slots"],
-                owner,
-                time.time(),
-                unavailable=lambda s: port_in_use(configs.port(s)),
-            )
+        slot = self._wait_for_slot(owner, timeout, notify)
         try:
             self._start(slot, owner, avd)
         except LeaseError:
             self._give_back(slot, owner)
             raise
         return slot
+
+    def _wait_for_slot(self, owner, timeout, notify):
+        me = _this_process()
+        deadline = None if timeout is None else time.monotonic() + timeout
+        told = None
+        while True:
+            # セッションが終わった後まで、残されたプロセスが台を取らないようにする
+            if not owners.is_alive(owner):
+                raise LeaseError("待っている間に、セッションが終了しました")
+            with self.store.transaction() as state:
+                now = time.time()
+                queues.prune(state, now, running)
+                queues.join(state, owner, me, now)
+                ahead = queues.ahead(state, owner)
+                slot = stores.slot_of(state, owner)
+                if slot is None and ahead == 0:
+                    slot = stores.reserve(
+                        state,
+                        self.config["slots"],
+                        owner,
+                        now,
+                        unavailable=lambda s: port_in_use(configs.port(s)),
+                    )
+                if slot is not None:
+                    queues.leave(state, owner)
+                    return slot
+                if deadline is not None and time.monotonic() >= deadline:
+                    queues.pause(state, owner, now)
+                    break
+            if ahead != told:
+                notify(f"空きを待っています（{ahead + 1} 番目）")
+                told = ahead
+            pause = POLL_SECONDS
+            if deadline is not None:
+                pause = min(pause, max(0, deadline - time.monotonic()))
+            time.sleep(pause)
+        raise NoFreeSlot(
+            f"時間内に台が空きませんでした（{ahead + 1} 番目）。"
+            f"{queues.KEEP_SECONDS // 60} 分以内にもう一度実行すると、続きから待ちます"
+        )
 
     def _start(self, slot, owner, avd):
         with self.store.slot_lock(slot):
@@ -76,7 +116,7 @@ class Service:
         return slot
 
     def run(self, owner, command):
-        me = {"pid": os.getpid(), "started": owners.start_time(os.getpid())}
+        me = _this_process()
         with self.store.transaction() as state:
             slot = stores.held_slot(state, owner)
             lease = state["leases"][str(slot)]

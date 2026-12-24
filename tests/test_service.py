@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from emu_lease import config, emulator
+from emu_lease import config, emulator, owner, queue, service
 from emu_lease.errors import LeaseError, NoFreeSlot
 from emu_lease.service import Service
 
@@ -33,6 +33,14 @@ class ServiceTest(unittest.TestCase):
         patch = mock.patch.object(config, "FIRST_PORT", free_ports())
         patch.start()
         self.addCleanup(patch.stop)
+        self.ended = set()
+        patches = [
+            mock.patch.object(owner, "is_alive", lambda o: o["pid"] not in self.ended),
+            mock.patch.object(service, "POLL_SECONDS", 0.05),
+        ]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
         self.service = self.make()
         self.addCleanup(self.stop_all)
 
@@ -77,7 +85,7 @@ class ServiceTest(unittest.TestCase):
             code, serial = self.run_output(who(pid), "adb", "get-serialno")
             self.assertEqual((code, serial), (0, config.serial(slot)))
         with self.assertRaises(NoFreeSlot):
-            self.service.acquire(who(3))
+            self.service.acquire(who(3), timeout=0)
 
     def test_acquire_again_restarts_a_dead_emulator(self):
         self.service.acquire(who(1))
@@ -134,7 +142,89 @@ class ServiceTest(unittest.TestCase):
             other.listen()
             self.assertEqual(self.service.acquire(who(1)), 2)
             with self.assertRaises(NoFreeSlot):
-                self.service.acquire(who(2))
+                self.service.acquire(who(2), timeout=0)
+
+    def wait_in_background(self, pid):
+        """別のスレッドで空きを待ち、列に入ったことを確かめてから戻る。"""
+        result, joined = [], threading.Event()
+
+        def wait():
+            try:
+                acquired = self.make().acquire(who(pid), notify=lambda _: joined.set())
+                result.append(acquired)
+            except LeaseError as e:
+                result.append(e)
+
+        thread = threading.Thread(target=wait, daemon=True)
+        thread.start()
+        self.assertTrue(joined.wait(10))
+        return thread, result
+
+    def queue(self):
+        with self.service.store.transaction() as state:
+            return [e["owner"]["pid"] for e in state["queue"]]
+
+    def fill(self):
+        self.service.acquire(who(1))
+        self.service.acquire(who(2))
+
+    def test_waiting_sessions_get_slots_in_order(self):
+        self.fill()
+        first, first_result = self.wait_in_background(3)
+        second, second_result = self.wait_in_background(4)
+        self.assertEqual(self.queue(), [3, 4])
+        self.service.release(who(2))
+        first.join(20)
+        self.assertEqual(first_result, [2])
+        self.assertEqual((second_result, self.queue()), ([], [4]))
+        self.service.release(who(1))
+        second.join(20)
+        self.assertEqual((second_result, self.queue()), ([1], []))
+
+    def test_newcomer_does_not_overtake_the_queue(self):
+        self.fill()
+        with self.service.store.transaction() as state:
+            queue.join(state, who(3), service._this_process(), 0)
+        self.service.release(who(1))
+        with self.assertRaisesRegex(NoFreeSlot, "2 番目"):
+            self.service.acquire(who(4), timeout=0)
+
+    def test_timeout_keeps_the_place_without_blocking_others(self):
+        self.fill()
+        for pid in (3, 4):
+            with self.assertRaises(NoFreeSlot):
+                self.service.acquire(who(pid), timeout=0.1)
+        self.assertEqual(self.queue(), [3, 4])
+        waiting, result = self.wait_in_background(3)
+        self.assertEqual(self.queue(), [3, 4])
+        self.service.release(who(1))
+        waiting.join(20)
+        self.assertEqual(result, [1])
+        self.service.release(who(2))
+        self.assertEqual(self.service.acquire(who(5), timeout=0), 2)
+        self.assertEqual(self.queue(), [4])
+
+    def test_those_no_longer_waiting_are_removed(self):
+        gone = {"pid": 99999999, "started": "x"}
+        with self.service.store.transaction() as state:
+            queue.join(state, who(1), gone, 0)
+            queue.join(state, who(2), service._this_process(), 0)
+            queue.join(state, who(3), service._this_process(), 0)
+            for pid, paused in ((4, 0), (5, 500)):
+                queue.join(state, who(pid), None, 0)
+                queue.pause(state, who(pid), paused)
+            self.ended.add(2)
+            queue.prune(state, 700, emulator.running)
+        self.assertEqual(self.queue(), [3, 5])
+
+    def test_leftover_process_of_an_ended_session_takes_nothing(self):
+        self.fill()
+        waiting, result = self.wait_in_background(3)
+        self.ended.add(3)
+        waiting.join(10)
+        self.assertRegex(str(result[0]), "セッションが終了")
+        self.service.release(who(1))
+        self.assertEqual(self.service.acquire(who(4), timeout=0), 1)
 
     def test_run_needs_a_lease(self):
         marker = self.home / "marker"
@@ -174,7 +264,7 @@ class ServiceTest(unittest.TestCase):
         self.environ(FAKE_AVDS="a,b")
         with self.assertRaisesRegex(LeaseError, "a, b"):
             self.service.acquire(who(1))
-        self.assertEqual(self.leases(), {})
+        self.assertEqual((self.leases(), self.queue()), ({}, []))
         self.assertEqual(self.make(avd="b").emulator.avd(), "b")
 
     def test_sdk_lookup(self):

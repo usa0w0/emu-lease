@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 
 from emu_lease import cli, config, owner, store
-from emu_lease.errors import LeaseError, NoFreeSlot
+from emu_lease.errors import LeaseError
 
 BIN = Path(__file__).resolve().parent.parent / "bin" / "emu-lease"
 
@@ -24,10 +24,7 @@ def reserve(records, slots, owner, **kwargs):
 
 def compete(home, pid, barrier, results):
     barrier.wait()
-    try:
-        results.put(reserve(store.Store(Path(home)), 3, who(pid)))
-    except NoFreeSlot:
-        results.put(None)
+    results.put(reserve(store.Store(Path(home)), 3, who(pid)))
 
 
 class TempHome(unittest.TestCase):
@@ -42,8 +39,7 @@ class LeaseTest(TempHome):
     def test_each_owner_gets_a_different_slot(self):
         self.assertEqual(reserve(self.store, 2, who(10)), 1)
         self.assertEqual(reserve(self.store, 2, who(11)), 2)
-        with self.assertRaises(NoFreeSlot):
-            reserve(self.store, 2, who(12))
+        self.assertIsNone(reserve(self.store, 2, who(12)))
 
     def test_acquire_again_returns_the_same_slot(self):
         reserve(self.store, 2, who(10))
@@ -75,7 +71,7 @@ class LeaseTest(TempHome):
 
     def test_broken_state_is_an_error_and_is_kept(self):
         self.home.mkdir()
-        for text in ("{", "[]", "{}", '{"leases": []}'):
+        for text in ("{", "[]", "{}", '{"leases": []}', '{"leases": {}, "queue": 1}'):
             self.store.path.write_text(text)
             with self.assertRaises(LeaseError):
                 reserve(self.store, 2, who(10))
@@ -87,7 +83,7 @@ class LeaseTest(TempHome):
                 state["leases"]["1"] = {}
                 raise RuntimeError
         with self.store.transaction() as state:
-            self.assertEqual(state, {"leases": {}})
+            self.assertEqual(state, {"leases": {}, "queue": []})
 
 
 class OwnerTest(unittest.TestCase):
@@ -165,7 +161,11 @@ class StatusTest(TempHome):
                 "1": lease(10, "app", emulator={"pid": 1}, last_used_at=3600),
                 "4": lease(11, "old", emulator={"pid": 2}),
                 "5": lease(10, "new"),
-            }
+            },
+            "queue": [
+                {"owner": who(12, name="next"), "since": 3780, "waiter": {"pid": 3}},
+                {"owner": who(13, name="away"), "since": 3780, "waiter": None},
+            ],
         }
         lines = cli.status_text(
             state,
@@ -175,7 +175,9 @@ class StatusTest(TempHome):
             is_running=lambda p: p["pid"] == 1,
             in_use=lambda port: port == config.port(3),
         ).splitlines()
-        self.assertEqual(len(lines), 6)
+        self.assertEqual(lines[6:8], ["", "空き待ち"])
+        self.assertEqual(lines[8], "1. next (claude, PID 12) 2分")
+        self.assertEqual(lines[9], "2. away (claude, PID 13) 2分 ※中断中")
         self.assertRegex(
             lines[1], r"^1 +emulator-5554 +使用中 +app \(claude, PID 10\) +1時間5分 +5分前$"
         )

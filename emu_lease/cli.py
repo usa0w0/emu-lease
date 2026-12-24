@@ -3,7 +3,7 @@ import sys
 import time
 import unicodedata
 
-from . import config, owner, store
+from . import config, owner, queue, store
 from .emulator import port_in_use, running
 from .errors import LeaseError
 from .service import Service
@@ -28,9 +28,13 @@ def elapsed(seconds):
     return f"{minutes // 60}時間{minutes % 60}分"
 
 
+def owner_label(who):
+    return f"{who['name']} ({who['agent']}, PID {who['pid']})"
+
+
 def lease_row(slot, lease, now, is_alive, is_running):
     who = lease["owner"]
-    label = f"{who['name']} ({who['agent']}, PID {who['pid']})"
+    label = owner_label(who)
     if not is_alive(who):
         label += " ※セッションは終了済み"
     if not lease.get("emulator"):
@@ -63,7 +67,25 @@ def status_text(
         else:
             status = "管理外" if in_use(config.port(slot)) else "空き"
             rows.append((str(slot), config.serial(slot), status, "-", "-", "-"))
-    return table(rows)
+    lines = [table(rows)]
+    if state["queue"]:
+        lines += ["", "空き待ち"]
+    for number, entry in enumerate(state["queue"], 1):
+        note = "" if entry["waiter"] else " ※中断中"
+        waited = elapsed(now - entry["since"])
+        lines.append(f"{number}. {owner_label(entry['owner'])} {waited}{note}")
+    return "\n".join(lines)
+
+
+def seconds(text):
+    value = float(text)
+    if not 0 <= value < float("inf"):
+        raise ValueError
+    return value
+
+
+def notify(message):
+    print(f"emu-lease: {message}", file=sys.stderr, flush=True)
 
 
 def parser():
@@ -72,7 +94,12 @@ def parser():
     )
     commands = p.add_subparsers(dest="command", metavar="<コマンド>")
     commands.required = True
-    commands.add_parser("acquire", help="1台確保して起動し、シリアル番号を出す")
+    acquire = commands.add_parser(
+        "acquire", help="1台確保して起動し、シリアル番号を出す。空きがなければ待つ"
+    )
+    acquire.add_argument(
+        "--timeout", type=seconds, metavar="<秒>", help="空きを待つ時間。省略すると空くまで待つ"
+    )
     commands.add_parser("release", help="自分の台を止めて返却する")
     commands.add_parser("status", help="各台の空きと使用者を一覧にする")
     view = commands.add_parser("view", help="動いている台の画面を、見るだけの窓で開く")
@@ -90,7 +117,7 @@ def main(argv=None):
         settings = config.load(home)
         if args.command == "status":
             with store.Store(home).transaction() as state:
-                pass
+                queue.prune(state, time.time(), running)
             print(status_text(state, settings["slots"], time.time()))
             return 0
         if args.command == "view":
@@ -98,7 +125,7 @@ def main(argv=None):
         who = owner.find()
         service = Service(home, settings)
         if args.command == "acquire":
-            print(config.serial(service.acquire(who)))
+            print(config.serial(service.acquire(who, args.timeout, notify)))
         elif args.command == "release":
             print(f"{config.serial(service.release(who))} を返却しました")
         else:
@@ -107,6 +134,8 @@ def main(argv=None):
                 p.error("run の後に、実行するコマンドを書いてください")
             return service.run(who, command)
     except LeaseError as e:
-        print(f"emu-lease: {e}", file=sys.stderr)
+        notify(e)
         return e.exit_code
+    except KeyboardInterrupt:
+        return 130
     return 0
