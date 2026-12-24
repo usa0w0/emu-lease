@@ -113,7 +113,13 @@ class Emulator:
             if self.adb(slot, "shell", "getprop", "sys.boot_completed") == "1":
                 return
             if not running(process):
-                raise LeaseError(f"エミュレータが起動の途中で終了しました。{self._log_tail(slot)}")
+                tail = self._log_tail(slot)
+                if "Another emulator instance is running" in tail:
+                    raise LeaseError(
+                        "貸し出し用の AVD が普通に起動されているため、貸し出せません。"
+                        f"そのエミュレータを閉じてから、やり直してください。{tail}"
+                    )
+                raise LeaseError(f"エミュレータが起動の途中で終了しました。{tail}")
             time.sleep(0.5)
         raise LeaseError(f"エミュレータの起動が時間内に終わりませんでした。{self._log_tail(slot)}")
 

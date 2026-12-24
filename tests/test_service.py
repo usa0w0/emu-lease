@@ -108,6 +108,10 @@ class ServiceTest(unittest.TestCase):
         with self.assertRaisesRegex(LeaseError, "boom"):
             self.service.acquire(who(1))
         self.assertEqual(self.leases(), {})
+        self.environ(FAKE_BOOT="avd-in-use")
+        with self.assertRaisesRegex(LeaseError, "普通に起動されている"):
+            self.service.acquire(who(1))
+        self.assertEqual(self.leases(), {})
         self.environ(FAKE_BOOT="never")
         self.service.config["boot_timeout"] = 1.5
         with self.assertRaisesRegex(LeaseError, "時間内"):

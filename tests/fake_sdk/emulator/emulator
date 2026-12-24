@@ -11,6 +11,8 @@ if "-list-avds" in sys.argv:
 print("args:", *sys.argv[1:], flush=True)
 if os.environ.get("FAKE_BOOT") == "crash":
     sys.exit("boom")
+if os.environ.get("FAKE_BOOT") == "avd-in-use":
+    sys.exit("ERROR | Another emulator instance is running. Please close it")
 server = socket.socket()
 server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
 server.bind(("127.0.0.1", int(sys.argv[sys.argv.index("-port") + 1])))
