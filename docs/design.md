@@ -58,6 +58,7 @@ adb も Gradle も `ANDROID_SERIAL` に従うので、`emu-lease run -- adb inst
 ## 使用者の見分け方
 
 - セッション: 親プロセスをたどって見つけた `claude` か `copilot` のプロセス。番号の使い回しと区別するため、PID と開始時刻の組で覚える
+  - いちばん近い祖先を使う。Claude Code の中から Copilot を動かした時も、別のセッションとして扱うため（2026-12-25 に実際のセッションで確認）
 - 一覧に出す名前: Orca の作業ディレクトリ名。なければカレントディレクトリ名
 - `--user` の確保はセッションに結び付けない。頼まれたエージェントが終わっても残る
 
@@ -95,6 +96,5 @@ adb も Gradle も `ANDROID_SERIAL` に従うので、`emu-lease run -- adb inst
 
 - `view` の窓でのクリックやキー入力が、台に届かないこと
 - Copilot が、バックグラウンドの `acquire` の終了を受けて自動で再開できるか
-- Copilot のプロセスを、親プロセスから見分けられるか
 - AVD を普通に起動している間に、同じ AVD を `-read-only` で起動できるか
 - 業務 PC の NonGAS 版での動き。SDK で配布されている AAOS 14 のイメージ（`android-automotive`）には GMS と Play ストアが入っていたため、私用 PC では GAS 入りで確かめる。GAS に依存する処理は使わない

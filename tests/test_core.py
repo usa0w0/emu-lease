@@ -1,0 +1,185 @@
+import json
+import multiprocessing
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+from emu_lease import cli, config, owner, store
+from emu_lease.errors import LeaseError, NoFreeSlot
+
+BIN = Path(__file__).resolve().parent.parent / "bin" / "emu-lease"
+
+
+def who(pid, started="Fri Dec 25 00:00:00 2026", name="repo"):
+    return {"agent": "claude", "pid": pid, "started": started, "name": name}
+
+
+def compete(home, pid, barrier, results):
+    barrier.wait()
+    try:
+        results.put(store.acquire(store.Store(Path(home)), 3, who(pid)))
+    except NoFreeSlot:
+        results.put(None)
+
+
+class TempHome(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.home = Path(temp.name) / "home"
+        self.store = store.Store(self.home)
+
+
+class LeaseTest(TempHome):
+    def test_each_owner_gets_a_different_slot(self):
+        self.assertEqual(store.acquire(self.store, 2, who(10)), 1)
+        self.assertEqual(store.acquire(self.store, 2, who(11)), 2)
+        with self.assertRaises(NoFreeSlot):
+            store.acquire(self.store, 2, who(12))
+
+    def test_acquire_again_returns_the_same_slot(self):
+        store.acquire(self.store, 2, who(10))
+        self.assertEqual(store.acquire(self.store, 2, who(10)), 1)
+        self.assertEqual(store.acquire(self.store, 2, who(11)), 2)
+
+    def test_reused_pid_is_a_different_owner(self):
+        store.acquire(self.store, 2, who(10))
+        self.assertEqual(store.acquire(self.store, 2, who(10, started="later")), 2)
+
+    def test_release_frees_only_own_slot(self):
+        store.acquire(self.store, 2, who(10))
+        store.acquire(self.store, 2, who(11))
+        self.assertEqual(store.release(self.store, who(10)), 1)
+        with self.assertRaises(LeaseError):
+            store.release(self.store, who(10))
+        self.assertEqual(store.acquire(self.store, 2, who(12)), 1)
+
+    def test_simultaneous_acquires_never_share_a_slot(self):
+        context = multiprocessing.get_context("spawn")
+        barrier, results = context.Barrier(12), context.Queue()
+        processes = [
+            context.Process(target=compete, args=(str(self.home), pid, barrier, results))
+            for pid in range(100, 112)
+        ]
+        for p in processes:
+            p.start()
+        got = [results.get(timeout=30) for _ in processes]
+        for p in processes:
+            p.join()
+        self.assertEqual(sorted(s for s in got if s), [1, 2, 3])
+        self.assertEqual(got.count(None), 9)
+
+    def test_broken_state_is_an_error_and_is_kept(self):
+        self.home.mkdir()
+        for text in ("{", "[]", "{}", '{"leases": []}'):
+            self.store.path.write_text(text)
+            with self.assertRaises(LeaseError):
+                store.acquire(self.store, 2, who(10))
+            self.assertEqual(self.store.path.read_text(), text)
+
+    def test_failed_transaction_does_not_save(self):
+        with self.assertRaises(RuntimeError):
+            with self.store.transaction() as state:
+                state["leases"]["1"] = {}
+                raise RuntimeError
+        with self.store.transaction() as state:
+            self.assertEqual(state, {"leases": {}})
+
+
+class OwnerTest(unittest.TestCase):
+    TABLE = {
+        50: {"comm": "/bin/zsh", "args": "/bin/zsh -c x", "ppid": "40", "lstart": "a"},
+        40: {"comm": "copilot", "args": "copilot -p x", "ppid": "30", "lstart": "b"},
+        30: {"comm": "/x/claude", "args": "claude", "ppid": "1", "lstart": "c"},
+        20: {"comm": "zsh", "args": "zsh", "ppid": "1", "lstart": "d"},
+    }
+
+    def ps(self, pid, column):
+        return self.TABLE.get(pid, {}).get(column, "")
+
+    def find(self, pid, environ=None):
+        return owner.find(ps=self.ps, pid=pid, environ=environ or {}, cwd="/dev/app")
+
+    def test_nearest_agent_is_the_owner(self):
+        self.assertEqual(
+            self.find(50), {"agent": "copilot", "pid": 40, "started": "b", "name": "app"}
+        )
+        self.assertEqual(self.find(30)["agent"], "claude")
+
+    def test_name_comes_from_orca_worktree(self):
+        found = self.find(50, {"ORCA_WORKTREE_ID": "id::/work/feature-x"})
+        self.assertEqual(found["name"], "feature-x")
+
+    def test_outside_a_session_is_an_error(self):
+        with self.assertRaises(LeaseError):
+            self.find(20)
+
+    def test_agents_installed_with_npm(self):
+        path = "/lib/node_modules/@github/copilot/index.js"
+        self.assertEqual(owner.agent_kind("node", f"node {path}"), "copilot")
+        self.assertEqual(owner.agent_kind("node", "node /usr/bin/claude -p"), "claude")
+        self.assertIsNone(owner.agent_kind("node", "node server.js claude"))
+        self.assertIsNone(owner.agent_kind("vim", "vim claude"))
+
+    def test_is_alive_uses_the_start_time(self):
+        me = os.getpid()
+        self.assertTrue(owner.is_alive(who(me, started=owner.start_time(me))))
+        self.assertFalse(owner.is_alive(who(me, started="other")))
+        child = subprocess.Popen([sys.executable, "-c", "pass"])
+        child.wait()
+        self.assertFalse(owner.is_alive(who(child.pid)))
+
+
+class ConfigTest(TempHome):
+    def write(self, value):
+        self.home.mkdir(exist_ok=True)
+        (self.home / "config.json").write_text(json.dumps(value))
+
+    def test_default_and_override(self):
+        self.assertEqual(config.load(self.home)["slots"], 2)
+        self.write({"slots": 3})
+        self.assertEqual(config.load(self.home)["slots"], 3)
+
+    def test_invalid_values(self):
+        for value in ({"slots": 0}, {"slots": "2"}, {"slots": True}, {"slot": 2}, []):
+            self.write(value)
+            with self.assertRaises(LeaseError):
+                config.load(self.home)
+
+    def test_serial(self):
+        self.assertEqual(config.serial(1), "emulator-5554")
+        self.assertEqual(config.serial(2), "emulator-5556")
+
+
+class StatusTest(TempHome):
+    def test_shows_free_used_and_ended(self):
+        state = {
+            "leases": {
+                "1": {"owner": who(10, name="app"), "acquired_at": 0},
+                "3": {"owner": who(11, name="old"), "acquired_at": 0},
+            }
+        }
+        lines = cli.status_text(state, 2, 3900, lambda o: o["pid"] == 10).splitlines()
+        self.assertEqual(len(lines), 4)
+        self.assertRegex(lines[1], r"^1 +emulator-5554 +使用中 +app \(claude, PID 10\) +1時間5分$")
+        self.assertRegex(lines[2], r"^2 +emulator-5556 +空き")
+        self.assertRegex(lines[3], r"^3 .*old .*終了済み")
+
+    def test_command_runs_through_a_link(self):
+        self.home.mkdir()
+        link = self.home / "emu-lease"
+        link.symlink_to(BIN)
+        result = subprocess.run(
+            [sys.executable, str(link), "status"],
+            stdout=subprocess.PIPE,
+            env=dict(os.environ, EMU_LEASE_HOME=str(self.home), PYTHONIOENCODING="utf-8"),
+        )
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stdout.decode("utf-8").count("空き"), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

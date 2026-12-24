@@ -21,6 +21,12 @@
 - 1つの issue につき1つの PR。マージはユーザーが GitHub 上で行う
 - マージ後、feature ブランチは削除する
 
+## 開発
+
+- Python 3.9 と標準ライブラリだけで書く。macOS の `/usr/bin/python3` で動かす
+- PR を出す前に `/usr/bin/python3 -m unittest discover` を通す（CI も同じテストを実行する）
+- 手元で試す時は `EMU_LEASE_HOME` に別のディレクトリを指定し、普段の状態（`~/.emu-lease`）を触らない
+
 ## リリース時
 
 `docs/spec.md` の完了条件を1つずつ実際に確かめる。元の issue 本文の完了条件を `docs/spec.md` の内容に合わせたうえで、満たしているものにチェックを付け、確認方法をコメントする。満たしていないものがあれば、チェックを付けずにその旨をコメントする。close と shipped はユーザーが行う。
