@@ -5,6 +5,7 @@
 ## 仕様
 
 - 仕様の正は [docs/spec.md](docs/spec.md)。実装・レビューの判断はこのファイルに従う
+- 設計は [docs/design.md](docs/design.md)。設計を変える時は docs/design.md も同じ PR で直す
 - 元の issue は usa0w0/workbench#19。引き継ぎ時点の記録として残す
   - 読み方: `gh issue view 19 -R usa0w0/workbench --comments`
 - 進捗はこのリポジトリの issue で管理する。workbench の issue には進捗を書かない
