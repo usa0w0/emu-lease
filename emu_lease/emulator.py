@@ -1,6 +1,7 @@
 """エミュレータの起動、停止、状態の確認。"""
 
 import os
+import re
 import shutil
 import signal
 import socket
@@ -122,6 +123,12 @@ class Emulator:
                 raise LeaseError(f"エミュレータが起動の途中で終了しました。{tail}")
             time.sleep(0.5)
         raise LeaseError(f"エミュレータの起動が時間内に終わりませんでした。{self._log_tail(slot)}")
+
+    def idle_seconds(self, slot):
+        """最後の画面操作からの秒数。分からなければ None。"""
+        output = self.adb(slot, "shell", "dumpsys", "power") or ""
+        found = re.findall(r"\blastUserActivityTime=\d+ \((\d+) ms ago\)", output)
+        return min(map(int, found)) / 1000 if found else None
 
     def _log_tail(self, slot):
         lines = self.log_path(slot).read_text("utf-8", "replace").splitlines()[-5:]

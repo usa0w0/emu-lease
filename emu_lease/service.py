@@ -8,11 +8,14 @@ import time
 from . import config as configs
 from . import owner as owners
 from . import queue as queues
+from . import reclaim
 from . import store as stores
 from .emulator import Emulator, port_in_use, running
 from .errors import LeaseError, NoFreeSlot
 
 POLL_SECONDS = 1
+# 待っている間に、返し忘れを判定し直す間隔
+RECLAIM_SECONDS = 30
 
 
 def _this_process():
@@ -39,6 +42,7 @@ class Service:
         me = _this_process()
         deadline = None if timeout is None else time.monotonic() + timeout
         told = None
+        next_reclaim = 0
         while True:
             # セッションが終わった後まで、残されたプロセスが台を取らないようにする
             if not owners.is_alive(owner):
@@ -60,9 +64,14 @@ class Service:
                 if slot is not None:
                     queues.leave(state, owner)
                     return slot
-                if deadline is not None and time.monotonic() >= deadline:
-                    queues.pause(state, owner, now)
-                    break
+            if ahead == 0 and time.monotonic() >= next_reclaim:
+                if self._reclaim_one(me, notify):
+                    continue
+                next_reclaim = time.monotonic() + RECLAIM_SECONDS
+            if deadline is not None and time.monotonic() >= deadline:
+                with self.store.transaction() as state:
+                    queues.pause(state, owner, time.time())
+                break
             if ahead != told:
                 notify(f"空きを待っています（{ahead + 1} 番目）")
                 told = ahead
@@ -75,6 +84,38 @@ class Service:
             f"{queues.KEEP_SECONDS // 60} 分以内にもう一度実行すると、続きから待ちます"
         )
 
+    def _reclaim_one(self, me, notify):
+        """返し忘れの台を1台だけ返却する。返却したら True。"""
+        with self.store.transaction() as state:
+            leases = state["leases"]
+        for key, lease in sorted(leases.items(), key=lambda item: int(item[0])):
+            slot = int(key)
+            why = reclaim.reason(
+                lease,
+                time.time(),
+                self.config,
+                running,
+                lambda: self.emulator.idle_seconds(slot),
+            )
+            if why is None:
+                continue
+            holder = dict(me, agent="reclaim", name="自動返却")
+            with self.store.transaction() as state:
+                # 判定している間に使われたり、返却されたりしていたら、やめる
+                if state["leases"].get(key) != lease:
+                    continue
+                # 持ち主を替えると、元のセッションの run はここから先エラーになる。
+                # 途中で中断されても、持ち主の終了とみなされて次の判定で返却される
+                state["leases"][key] = {
+                    "owner": holder,
+                    "acquired_at": time.time(),
+                    "emulator": lease.get("emulator"),
+                }
+            notify(f"{slot} 番の台（{lease['owner']['name']}）を自動で返却します: {why}")
+            self._give_back(slot, holder)
+            return True
+        return False
+
     def _start(self, slot, owner, avd):
         with self.store.slot_lock(slot):
             with self.store.transaction() as state:
@@ -85,7 +126,7 @@ class Service:
                         raise LeaseError(
                             f"{configs.serial(slot)} のポートを、管理外のエミュレータが使っています"
                         )
-                    process = self.emulator.launch(slot, avd, window=False)
+                    process = self.emulator.launch(slot, avd, window=owners.is_user(owner))
                     # ここで記録しておけば、途中で中断されても後から止められる
                     lease["emulator"] = process
             self.emulator.wait_boot(slot, process)
@@ -113,6 +154,15 @@ class Service:
         with self.store.transaction() as state:
             slot = stores.held_slot(state, owner)
         self._give_back(slot, owner)
+        return slot
+
+    def release_slot(self, slot):
+        """持ち主によらず、番号で返却する。"""
+        with self.store.transaction() as state:
+            lease = state["leases"].get(str(slot))
+        if lease is None:
+            raise LeaseError(f"{slot} 番の台は貸し出されていません")
+        self._give_back(slot, lease["owner"])
         return slot
 
     def run(self, owner, command):

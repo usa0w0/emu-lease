@@ -81,6 +81,7 @@ def held_slot(state, owner):
     slot = slot_of(state, owner)
     if slot is None:
         raise LeaseError(
-            "このセッションが確保している台はありません。emu-lease acquire で確保してください"
+            "このセッションが確保している台はありません（長く使わないと、自動で返却されます）。"
+            "emu-lease acquire で確保してください"
         )
     return slot

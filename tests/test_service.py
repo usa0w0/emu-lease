@@ -226,6 +226,76 @@ class ServiceTest(unittest.TestCase):
         self.service.release(who(1))
         self.assertEqual(self.service.acquire(who(4), timeout=0), 1)
 
+    def test_forgotten_slot_is_returned_only_on_demand(self):
+        self.fill()
+        forgotten = self.leases()["1"]["emulator"]
+        self.ended.add(1)
+        with self.service.store.transaction() as state:
+            queue.prune(state, 0, emulator.running)
+        self.assertEqual(sorted(self.leases()), ["1", "2"])
+        self.assertTrue(emulator.running(forgotten))
+        messages = []
+        got = self.service.acquire(who(3), timeout=0, notify=messages.append)
+        self.assertEqual(got, 1)
+        self.assertRegex(messages[0], "^1 番の台（repo）を自動で返却します: .*終了")
+        self.assertFalse(emulator.running(forgotten))
+        self.assertNotEqual(self.leases()["1"]["emulator"], forgotten)
+        self.assertEqual(self.leases()["2"]["owner"], who(2))
+
+    def test_idle_session_loses_the_slot_and_cannot_run(self):
+        self.fill()
+        self.service.config["session_idle_minutes"] = 0.001
+        with self.service.store.transaction() as state:
+            state["leases"]["2"]["runs"] = [service._this_process()]
+        with mock.patch.object(emulator.Emulator, "idle_seconds", lambda *_: 5):
+            threading.Event().wait(0.1)
+            self.assertEqual(self.service.acquire(who(3), timeout=0), 1)
+        marker = self.home / "marker"
+        with self.assertRaisesRegex(LeaseError, "自動で返却"):
+            self.service.run(who(1), ["touch", str(marker)])
+        self.assertFalse(marker.exists())
+
+    def test_slot_used_during_the_judgement_is_kept(self):
+        self.fill()
+
+        def reason(lease, *_):
+            if lease["owner"]["pid"] != 1:
+                return None
+            self.service.run(who(1), ["true"])
+            return "x"
+
+        with mock.patch.object(service.reclaim, "reason", reason):
+            with self.assertRaises(NoFreeSlot):
+                self.service.acquire(who(3), timeout=0)
+        self.assertEqual(self.leases()["1"]["owner"], who(1))
+
+    def test_interrupted_reclaim_is_finished_by_the_next_one(self):
+        self.fill()
+        self.ended.update({1, 777})
+        me = {"pid": 777, "started": "x"}
+        with mock.patch.object(Service, "_give_back", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                self.service._reclaim_one(me, lambda _: None)
+        self.assertEqual(self.leases()["1"]["owner"]["agent"], "reclaim")
+        self.assertEqual(self.service.acquire(who(3), timeout=0), 1)
+
+    def test_user_slot_has_a_window_and_is_released_by_number(self):
+        self.assertEqual(self.service.acquire(owner.USER), 1)
+        self.assertEqual(self.service.acquire(owner.USER), 1)
+        self.assertNotIn("-no-window", self.service.emulator.log_path(1).read_text())
+        self.assertEqual(self.service.acquire(who(1)), 2)
+        with self.assertRaises(NoFreeSlot):
+            self.service.acquire(who(2), timeout=0)
+        self.assertEqual(self.service.release_slot(1), 1)
+        with self.assertRaisesRegex(LeaseError, "貸し出されていません"):
+            self.service.release_slot(1)
+        self.assertEqual(self.service.acquire(who(2), timeout=0), 1)
+
+    def test_idle_seconds_reads_the_last_touch(self):
+        self.assertIsNone(self.service.emulator.idle_seconds(1))
+        self.service.acquire(who(1))
+        self.assertEqual(self.service.emulator.idle_seconds(1), 2.54)
+
     def test_run_needs_a_lease(self):
         marker = self.home / "marker"
         with self.assertRaisesRegex(LeaseError, "確保している台はありません"):

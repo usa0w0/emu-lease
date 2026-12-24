@@ -29,6 +29,8 @@ def elapsed(seconds):
 
 
 def owner_label(who):
+    if owner.is_user(who):
+        return who["name"]
     return f"{who['name']} ({who['agent']}, PID {who['pid']})"
 
 
@@ -37,7 +39,9 @@ def lease_row(slot, lease, now, is_alive, is_running):
     label = owner_label(who)
     if not is_alive(who):
         label += " ※セッションは終了済み"
-    if not lease.get("emulator"):
+    if who["agent"] == "reclaim":
+        status = "返却中"
+    elif not lease.get("emulator"):
         status = "準備中"
     elif is_running(lease["emulator"]):
         status = "使用中"
@@ -100,7 +104,17 @@ def parser():
     acquire.add_argument(
         "--timeout", type=seconds, metavar="<秒>", help="空きを待つ時間。省略すると空くまで待つ"
     )
-    commands.add_parser("release", help="自分の台を止めて返却する")
+    acquire.add_argument(
+        "--user", action="store_true", help="ユーザーが手で操作する台を、画面を出して確保する"
+    )
+    release = commands.add_parser("release", help="自分の台を止めて返却する")
+    release.add_argument(
+        "slot",
+        type=int,
+        nargs="?",
+        metavar="<台の番号>",
+        help="番号の台を、使用者によらず返却する。ユーザーの確保を返す時などに使う",
+    )
     commands.add_parser("status", help="各台の空きと使用者を一覧にする")
     view = commands.add_parser("view", help="動いている台の画面を、見るだけの窓で開く")
     view.add_argument("slot", type=int, metavar="<台の番号>")
@@ -122,8 +136,12 @@ def main(argv=None):
             return 0
         if args.command == "view":
             return Service(home, settings).view(args.slot)
-        who = owner.find()
         service = Service(home, settings)
+        if args.command == "release" and args.slot is not None:
+            print(f"{config.serial(service.release_slot(args.slot))} を返却しました")
+            return 0
+        by_user = args.command == "acquire" and args.user
+        who = owner.USER if by_user else owner.find()
         if args.command == "acquire":
             print(config.serial(service.acquire(who, args.timeout, notify)))
         elif args.command == "release":

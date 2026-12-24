@@ -10,6 +10,10 @@ AGENTS = ("claude", "copilot")
 NODE_PACKAGES = {"@anthropic-ai/claude-code": "claude", "@github/copilot": "copilot"}
 
 
+# 手で操作するユーザー。セッションに結び付けないので、プロセスは持たない
+USER = {"agent": "user", "pid": 0, "started": "user", "name": "ユーザー"}
+
+
 def _ps(pid, column):
     # 開始時刻の表記が、言語やタイムゾーンの設定で変わらないようにする
     env = dict(os.environ, LC_ALL="C", TZ="UTC")
@@ -72,5 +76,11 @@ def same(a, b):
     return (a["pid"], a["started"]) == (b["pid"], b["started"])
 
 
+def is_user(owner):
+    return same(owner, USER)
+
+
 def is_alive(owner):
+    if is_user(owner):
+        return True
     return start_time(owner["pid"]) == owner["started"]
