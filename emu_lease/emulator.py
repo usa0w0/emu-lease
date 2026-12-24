@@ -91,8 +91,13 @@ class Emulator:
         """起動だけして、プロセスの情報を返す。起動の完了は wait_boot で待つ。"""
         command = [self.path, "-avd", avd, "-port", str(configs.port(slot))]
         command += ["-read-only", "-no-snapshot", "-no-boot-anim"]
+        # 前回落ちていると、報告を送るか尋ねる窓が出て起動が止まるため、尋ねず送らない
+        command += ["-crash-report-mode", "never"]
         if not window:
-            command += ["-no-window", "-no-audio"]
+            command.append("-no-window")
+        # マイクの使用が許可されていないと、音声の初期化で固まって落ちる
+        if not (window and self.config["user_audio"]):
+            command.append("-no-audio")
         env = dict(os.environ, ANDROID_HOME=str(self.sdk), ANDROID_SDK_ROOT=str(self.sdk))
         with open(self.log_path(slot), "wb") as log:
             # セッションのシェルが終わっても、エミュレータは動かし続ける
@@ -160,7 +165,9 @@ def kill_group(pid, sig):
     # launch でセッションを分けているので、PID がプロセスグループの番号になる
     try:
         os.killpg(pid, sig)
-    except ProcessLookupError:
+    except (ProcessLookupError, PermissionError):
+        # macOS は、終了した直後のプロセスに対して PermissionError を返す。
+        # 止まったかどうかは、呼び出し側が running() で確かめる
         pass
 
 

@@ -189,7 +189,7 @@ class ConfigTest(TempHome):
         self.assertEqual(config.load(self.home)["slots"], 3)
 
     def test_invalid_values(self):
-        for value in ({"slots": 0}, {"slots": "2"}, {"slots": True}, {"slot": 2}, [], {"avd": 1}, {"boot_timeout": 0}, {"user_idle_minutes": "1"}):
+        for value in ({"slots": 0}, {"slots": "2"}, {"slots": True}, {"slot": 2}, [], {"avd": 1}, {"boot_timeout": 0}, {"user_idle_minutes": "1"}, {"user_audio": 1}):
             self.write(value)
             with self.assertRaises(LeaseError):
                 config.load(self.home)

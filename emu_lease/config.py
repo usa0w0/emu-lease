@@ -12,6 +12,7 @@ DEFAULTS = {
     "boot_timeout": 180,
     "session_idle_minutes": 30,
     "user_idle_minutes": 60,
+    "user_audio": False,
 }
 
 FIRST_PORT = 5554
@@ -43,6 +44,8 @@ def load(home):
     for key in ("boot_timeout", "session_idle_minutes", "user_idle_minutes"):
         if type(config[key]) not in (int, float) or not config[key] > 0:
             raise LeaseError(f"{key} は正の数にしてください: {config[key]!r}")
+    if type(config["user_audio"]) is not bool:
+        raise LeaseError(f"user_audio は true か false にしてください: {config['user_audio']!r}")
     for key in ("avd", "sdk"):
         if config[key] is not None and not isinstance(config[key], str):
             raise LeaseError(f"{key} は文字列にしてください: {config[key]!r}")
