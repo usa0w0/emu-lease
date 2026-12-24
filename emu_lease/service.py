@@ -171,8 +171,9 @@ class Service:
             slot = stores.held_slot(state, owner)
             lease = state["leases"][str(slot)]
             if not lease.get("emulator") or not running(lease["emulator"]):
+                again = "acquire --user" if owners.is_user(owner) else "acquire"
                 raise LeaseError(
-                    "確保している台が動いていません。emu-lease acquire で起動し直してください"
+                    f"確保している台が動いていません。emu-lease {again} で起動し直してください"
                 )
             lease["last_used_at"] = time.time()
             lease["runs"] = [r for r in lease.get("runs", []) if running(r)] + [me]
