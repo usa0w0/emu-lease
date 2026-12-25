@@ -3,6 +3,7 @@ import os
 import random
 import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -42,6 +43,8 @@ class ServiceTest(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.home = Path(temp.name)
+        # PATH に本物の adb があると、偽の adb より先に使われるため、外しておく
+        self.environ(PATH=os.pathsep.join([os.path.dirname(sys.executable), "/usr/bin", "/bin"]))
         patch = mock.patch.object(config, "FIRST_PORT", free_ports())
         patch.start()
         self.addCleanup(patch.stop)
