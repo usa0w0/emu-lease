@@ -172,10 +172,26 @@ class ReclaimTest(unittest.TestCase):
         self.assertIsNotNone(self.reason(self.session, None, 31, emulator=False))
         self.assertIn("閉じて", self.reason(owner.USER, None, 0, emulator=False))
 
+    def test_user_with_a_running_command_is_in_use(self):
+        self.assertIsNone(self.reason(owner.USER, 99, 99, runs=[{"up": True}]))
+
     def test_user(self):
         self.assertIsNone(self.reason(owner.USER, 59, 99))
         self.assertIsNone(self.reason(owner.USER, 99, 59))
         self.assertIn("60 分", self.reason(owner.USER, 61, 61))
+
+
+class RunArgumentsTest(unittest.TestCase):
+    def test_options_after_the_command_are_passed_through(self):
+        for line, user, argv in (
+            ("run -- adb --user 0", False, ["--", "adb", "--user", "0"]),
+            ("run adb -s x", False, ["adb", "-s", "x"]),
+            ("run --user -- ./gradlew :app:installProdDebug -Pa=b", True,
+             ["--", "./gradlew", ":app:installProdDebug", "-Pa=b"]),
+            ("run --user adb --user 0", True, ["adb", "--user", "0"]),
+        ):
+            args = cli.parser().parse_args(line.split())
+            self.assertEqual((args.user, args.argv[-len(argv):]), (user, argv), line)
 
 
 class ConfigTest(TempHome):

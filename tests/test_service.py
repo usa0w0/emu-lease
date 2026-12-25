@@ -312,6 +312,15 @@ class ServiceTest(unittest.TestCase):
             self.service.release_slot(1)
         self.assertEqual(self.service.acquire(who(2), timeout=0), 1)
 
+    def test_user_commands_reach_only_the_user_slot(self):
+        self.service.acquire(who(1))
+        with self.assertRaisesRegex(LeaseError, "acquire --user"):
+            self.service.run(owner.USER, ["true"])
+        self.service.acquire(owner.USER)
+        code, serial = self.run_output(owner.USER, "adb", "get-serialno")
+        self.assertEqual((code, serial), (0, config.serial(2)))
+        self.assertIn("last_used_at", self.leases()["2"])
+
     def test_audio_is_only_for_the_user_slot(self):
         self.service.config["user_audio"] = True
         self.service.acquire(owner.USER)

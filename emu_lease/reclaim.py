@@ -8,6 +8,8 @@ def reason(lease, now, config, is_running, idle_seconds):
     who = lease["owner"]
     if not owners.is_alive(who):
         return "使っていたセッションが終了している"
+    if any(is_running(run) for run in lease.get("runs", [])):
+        return None
     process = lease.get("emulator")
     stopped = process is not None and not is_running(process)
     if owners.is_user(who):
@@ -15,8 +17,6 @@ def reason(lease, now, config, is_running, idle_seconds):
             return "ユーザーがエミュレータを閉じている"
         minutes = config["user_idle_minutes"]
     else:
-        if any(is_running(run) for run in lease.get("runs", [])):
-            return None
         minutes = config["session_idle_minutes"]
     limit = minutes * 60
     if now - lease.get("last_used_at", lease["acquired_at"]) < limit:

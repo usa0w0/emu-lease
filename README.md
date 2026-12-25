@@ -48,6 +48,17 @@ Claude Code で毎回の承認を省くには、`~/.claude/settings.json` の `p
 
 `view` は見るだけの窓で、クリックやキー入力は台に届かない。閉じても動作確認は続く。
 
+### 自分の台にインストールする
+
+複数の台が動いている時に `./gradlew installDebug` をそのまま実行すると、セッションの台にも入る。`emu-lease run --user --` を付けると、自分の台だけに届く。後ろには、どのタスクやコマンドでも書ける。
+
+```sh
+emu-lease run --user -- ./gradlew installStagingDebug
+emu-lease run --user -- adb logcat
+```
+
+Android Studio から実行する時は、画面で自分の台を選ぶ。
+
 台の確保と返却は、セッションに「手で触る台を確保して」のように頼んでもよい。
 
 ### 画角などを変える

@@ -79,6 +79,10 @@ def reserve(state, slots, owner, now, unavailable=lambda slot: False):
 
 def held_slot(state, owner):
     slot = slot_of(state, owner)
+    if slot is None and owners.is_user(owner):
+        raise LeaseError(
+            "ユーザーの台は確保されていません。emu-lease acquire --user で確保してください"
+        )
     if slot is None:
         raise LeaseError(
             "このセッションが確保している台はありません（長く使わないと、自動で返却されます）。"

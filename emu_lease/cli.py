@@ -119,6 +119,9 @@ def parser():
     view = commands.add_parser("view", help="動いている台の画面を、見るだけの窓で開く")
     view.add_argument("slot", type=int, metavar="<台の番号>")
     run = commands.add_parser("run", help="自分の台に向けてコマンドを実行する")
+    run.add_argument(
+        "--user", action="store_true", help="ユーザーの台（acquire --user）に向けて実行する"
+    )
     run.add_argument("argv", nargs=argparse.REMAINDER, metavar="-- <コマンド>")
     return p
 
@@ -140,7 +143,7 @@ def main(argv=None):
         if args.command == "release" and args.slot is not None:
             print(f"{config.serial(service.release_slot(args.slot))} を返却しました")
             return 0
-        by_user = args.command == "acquire" and args.user
+        by_user = args.command in ("acquire", "run") and args.user
         who = owner.USER if by_user else owner.find()
         if args.command == "acquire":
             print(config.serial(service.acquire(who, args.timeout, notify)))
